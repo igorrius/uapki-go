@@ -1,0 +1,26 @@
+diff --git a/library/common/pkix/http-helper.cpp b/library/common/pkix/http-helper.cpp
+index bbdcf21..739afee 100644
+--- a/library/common/pkix/http-helper.cpp
++++ b/library/common/pkix/http-helper.cpp
+@@ -294,6 +294,13 @@ extern "C" UAPKI_EXPORT int set_jni (
+ //  Performs one HTTP request via fetch(). Returns a malloc'ed response body
+ //  (caller frees), *outLen = body size, *outStatus = HTTP status
+ //  (0 = network/CORS failure).
++#ifdef UAPKI_HOST_HTTP
++//  Server WASM build: the host (Go, wazero) performs HTTP synchronously.
++//  The host allocates the response with the exported malloc.
++__attribute__((import_module("uapki_host"), import_name("http")))
++extern uint8_t* em_fetch_request(const char* url, const char* method, const char* contentType,
++        const char* authorization, const uint8_t* body, int bodyLen, int* outLen, int* outStatus);
++#else
+ EM_ASYNC_JS(uint8_t*, em_fetch_request, (
+         const char* url,
+         const char* method,
+@@ -325,6 +332,7 @@ EM_ASYNC_JS(uint8_t*, em_fetch_request, (
+         return 0;
+     }
+ });
++#endif
+ 
+ //  "Content-Type:application/json" (curl header line) -> "application/json"
+ static string header_value (

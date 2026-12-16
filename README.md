@@ -1,2 +1,51 @@
 # uapki-go
-Ukrainian qualified e-signatures (UAPKI) for Go: verify and sign CAdES via WebAssembly, no cgo
+
+Ukrainian qualified electronic signatures (КЕП) for Go, without cgo.
+
+[UAPKI](https://github.com/specinfo-ua/UAPKI) (DSTU 4145, ECDSA, RSA; CMS/CAdES
+up to B-LTA; trusted lists, OCSP, CRL, time-stamps; a state expertise
+conclusion) compiled to WebAssembly and run on [wazero](https://wazero.io).
+The module is embedded as `uapki.wasm`, so `go build` needs no C toolchain.
+
+```go
+e, err := uapki.New(ctx, uapki.Options{})
+defer e.Close(ctx)
+
+_ = e.AddCerts(ctx, caCerts...)       // or e.AddTrustList(ctx, tslXML)
+r, err := e.Verify(ctx, uapki.VerifyRequest{
+	Signature:  p7s,
+	Content:    pdf, // for a detached signature
+	Validation: uapki.Full,
+})
+for _, s := range r.Signatures {
+	c, _ := e.Cert(ctx, s.SignerCertID, nil)
+	fmt.Println(s.Status, s.BestSignatureTime, c.Subject["CN"], c.TaxID(), c.Qualified && c.QSCD)
+}
+```
+
+Every UAPKI method is reachable with `e.Call(ctx, "METHOD", params, &result)`
+or raw JSON with `e.Process`. See the UAPKI programmer's manual in
+`uapkiwasm/UAPKI/doc`.
+
+## Network
+
+UAPKI's HTTP requests (OCSP, CRL, time-stamp servers named in certificates)
+go to the Go host. The default client (`NewHTTPClient`) only reaches public
+addresses: the URLs come from certificates inside signatures, which anyone
+can make, so a crafted signature must not make your server call its own
+network. `Options.Offline` turns the network off.
+
+## How it is built
+
+`scripts/build-wasm.sh` builds `uapki.wasm` from the `uapkiwasm/UAPKI`
+submodule with a pinned Emscripten, as a standalone module whose HTTP is the
+import `uapki_host.http` (`uapkiwasm/patches`). The build is reproducible;
+the `wasm` workflow rebuilds it whenever the sources change and fails unless
+the committed binary matches.
+
+An Engine serialises its calls (UAPKI keeps global caches); the compiled
+module is shared by all Engines of a process.
+
+## License
+
+BSD 2-Clause, like UAPKI. See LICENSE and NOTICE.
