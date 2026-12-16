@@ -1,0 +1,34 @@
+name: wasm
+
+# uapki.wasm is committed, so the Go build never needs C or Emscripten. This
+# job rebuilds it from the sources whenever they or the binary change and
+# fails unless the committed file is byte for byte what they build: nobody can
+# slip in a binary that is not the UAPKI code and patches in this repository.
+on:
+  push:
+    branches: [main]
+    paths: [uapki.wasm, uapkiwasm/**, .gitmodules, scripts/build-wasm.sh, .github/workflows/wasm.yml]
+  pull_request:
+    paths: [uapki.wasm, uapkiwasm/**, .gitmodules, scripts/build-wasm.sh, .github/workflows/wasm.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+      - name: Build uapki.wasm from source
+        run: scripts/build-wasm.sh "$RUNNER_TEMP/uapki.wasm"
+      - name: Compare with the committed uapki.wasm
+        run: |
+          if ! cmp -s uapki.wasm "$RUNNER_TEMP/uapki.wasm"; then
+            echo "::error::uapki.wasm does not match what the sources build; run scripts/build-wasm.sh and commit the result"
+            sha256sum uapki.wasm "$RUNNER_TEMP/uapki.wasm"
+            exit 1
+          fi

@@ -1,0 +1,6 @@
+uapki-go embeds uapki.wasm, built from UAPKI (https://github.com/specinfo-ua/UAPKI),
+BSD 2-Clause License, Copyright (c) the UAPKI authors (see uapkiwasm/UAPKI/LICENSE
+and uapkiwasm/UAPKI/AUTHORS). The build applies the patches in uapkiwasm/patches.
+
+The files in testdata/ (test certificates and signatures) come from the UAPKI
+test data (library/test/data) under the same license.
