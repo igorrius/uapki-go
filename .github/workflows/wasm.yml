@@ -1,15 +1,15 @@
 name: wasm
 
 # uapki.wasm is committed, so the Go build never needs C or Emscripten. This
-# job rebuilds it from the sources whenever they or the binary change and
-# fails unless the committed file is byte for byte what they build: nobody can
-# slip in a binary that is not the UAPKI code and patches in this repository.
+# job runs on every PR and push to main (so it can be a required check): when
+# the binary or its sources changed, it rebuilds uapki.wasm and fails unless
+# the committed file is byte for byte what they build, so nobody can slip in a
+# binary that is not the UAPKI code and patches in this repository. When
+# nothing of that changed it passes at once.
 on:
   push:
     branches: [main]
-    paths: [uapki.wasm, uapkiwasm/**, .gitmodules, scripts/build-wasm.sh, .github/workflows/wasm.yml]
   pull_request:
-    paths: [uapki.wasm, uapkiwasm/**, .gitmodules, scripts/build-wasm.sh, .github/workflows/wasm.yml]
   workflow_dispatch:
 
 permissions:
@@ -23,9 +23,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
+          fetch-depth: 0
+      - name: Did the engine change?
+        id: changed
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ] || [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git diff --name-only "$BASE" HEAD -- uapki.wasm uapkiwasm .gitmodules scripts/build-wasm.sh .github/workflows/wasm.yml | grep -q .; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "engine unchanged"; echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build uapki.wasm from source
+        if: steps.changed.outputs.build == 'true'
         run: scripts/build-wasm.sh "$RUNNER_TEMP/uapki.wasm"
       - name: Compare with the committed uapki.wasm
+        if: steps.changed.outputs.build == 'true'
         run: |
           if ! cmp -s uapki.wasm "$RUNNER_TEMP/uapki.wasm"; then
             echo "::error::uapki.wasm does not match what the sources build; run scripts/build-wasm.sh and commit the result"
