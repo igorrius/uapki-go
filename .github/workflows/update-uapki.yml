@@ -79,12 +79,24 @@ jobs:
           short=${{ steps.v.outputs.short }}
           branch=${{ steps.v.outputs.branch }}
           range="${{ steps.v.outputs.current }}...${{ steps.v.outputs.latest }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git add uapkiwasm/UAPKI uapki.wasm
-          git commit -m "UAPKI $short" -m "Submodule ${{ steps.v.outputs.current }} -> ${{ steps.v.outputs.latest }}, uapki.wasm rebuilt by scripts/build-wasm.sh; tests pass."
-          git push origin "$branch"
+          # The commit is made through the GitHub API, not git push: GitHub
+          # signs it, and main only takes signed commits.
+          repo="$GITHUB_REPOSITORY"
+          base=$(git rev-parse HEAD)
+          base_tree=$(git rev-parse "HEAD^{tree}")
+          blob=$(base64 -w0 uapki.wasm | jq -Rn '{content: input, encoding: "base64"}' \
+            | gh api "repos/$repo/git/blobs" --input - --jq .sha)
+          tree=$(jq -n --arg base "$base_tree" --arg blob "$blob" --arg sub "${{ steps.v.outputs.latest }}" \
+            '{base_tree: $base, tree: [
+               {path: "uapki.wasm", mode: "100644", type: "blob", sha: $blob},
+               {path: "uapkiwasm/UAPKI", mode: "160000", type: "commit", sha: $sub}]}' \
+            | gh api "repos/$repo/git/trees" --input - --jq .sha)
+          msg=$(printf 'UAPKI %s\n\nSubmodule %s -> %s, uapki.wasm rebuilt by scripts/build-wasm.sh; tests pass.' \
+            "$short" "${{ steps.v.outputs.current }}" "${{ steps.v.outputs.latest }}")
+          commit=$(jq -n --arg msg "$msg" --arg tree "$tree" --arg parent "$base" \
+            '{message: $msg, tree: $tree, parents: [$parent]}' \
+            | gh api "repos/$repo/git/commits" --input - --jq .sha)
+          gh api "repos/$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$commit" >/dev/null
           gh pr create --base main --head "$branch" --title "UAPKI $short" --body "UAPKI main moved ([changes](https://github.com/specinfo-ua/UAPKI/compare/$range)). This moves the submodule and commits uapki.wasm rebuilt from it; the tests passed in [the update run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). CI and the wasm check run on this PR too. Read the changes (doc/UAPKI-PM-*.md has a change log) before merging."
           gh workflow run ci.yml --ref "$branch"
           gh workflow run wasm.yml --ref "$branch"
