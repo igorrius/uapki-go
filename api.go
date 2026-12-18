@@ -3,6 +3,7 @@ package uapki
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -105,20 +106,28 @@ type VerifyResult struct {
 
 // Verify checks a CMS/CAdES signature.
 func (e *Engine) Verify(ctx context.Context, r VerifyRequest) (*VerifyResult, error) {
-	sig := map[string]any{keyBytes: r.Signature}
-	if len(r.Content) > 0 {
-		sig["content"] = r.Content
-	}
 	v := r.Validation
 	if v == "" {
 		v = Struct
 	}
 	var raw json.RawMessage
-	err := e.Call(ctx, "VERIFY", map[string]any{
-		"signature":  sig,
-		"options":    map[string]any{"validationType": string(v)},
-		"reportTime": true,
-	}, &raw)
+	call := func(sig map[string]any) error {
+		sig[keyBytes] = r.Signature
+
+		return e.call(ctx, "VERIFY", map[string]any{
+			"signature":  sig,
+			"options":    map[string]any{"validationType": string(v)},
+			"reportTime": true,
+		}, &raw)
+	}
+	e.mu.Lock()
+	var err error
+	if len(r.Content) > 0 {
+		err = e.withContent(ctx, r.Content, call)
+	} else {
+		err = call(map[string]any{})
+	}
+	e.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -160,4 +169,67 @@ func (e *Engine) CertInfo(ctx context.Context, certID string, der []byte) (json.
 	}
 
 	return raw, nil
+}
+
+// RawVerifyRequest is a bare signature over content, as an X.509
+// certificate, revocation list or OCSP response carries it: no CMS around it.
+type RawVerifyRequest struct {
+	// SignAlgo is the signature algorithm's OID (the signed structure's
+	// signatureAlgorithm), for example 1.2.804.2.1.1.1.1.3.1.1 (DSTU 4145
+	// with GOST 34.311) or 1.2.840.10045.4.3.2 (ECDSA with SHA-256).
+	SignAlgo string
+	// DigestAlgo is the hash OID for RSASSA-PSS only ("" is SHA-256).
+	DigestAlgo string
+	// Signature is the signature value. For DSTU 4145 that is the content of
+	// the OCTET STRING inside the signatureValue BIT STRING.
+	Signature []byte
+	// Content is the signed bytes (a tbsCertList, tbsCertificate, ...).
+	Content []byte
+	// The signer's public key: a certId of a certificate in the cache, a
+	// certificate (DER) or a SubjectPublicKeyInfo (DER). Exactly one.
+	SignerCertID string
+	SignerCert   []byte
+	SignerSPKI   []byte
+}
+
+// VerifyRaw checks a bare signature and returns UAPKI's status: VALID,
+// INVALID (the signature does not match), or FAILED (it could not be
+// checked, for example an unsupported algorithm). The content is placed in
+// the module's memory directly, not passed through the JSON request, so a
+// revocation list of tens of megabytes grows the module's memory only by
+// its own size.
+func (e *Engine) VerifyRaw(ctx context.Context, r RawVerifyRequest) (string, error) {
+	params := map[string]any{"signAlgo": r.SignAlgo}
+	if r.DigestAlgo != "" {
+		params["digestAlgo"] = r.DigestAlgo
+	}
+	key := map[string]any{}
+	switch {
+	case r.SignerCertID != "":
+		key["certId"] = r.SignerCertID
+	case len(r.SignerCert) > 0:
+		key["certificate"] = r.SignerCert
+	case len(r.SignerSPKI) > 0:
+		key["spki"] = r.SignerSPKI
+	default:
+		return "", errors.New("uapki: VerifyRaw: no signer key")
+	}
+	if len(r.Content) == 0 {
+		return "", errors.New("uapki: VerifyRaw: no content")
+	}
+	var res struct {
+		StatusSignature string `json:"statusSignature"`
+	}
+	e.mu.Lock()
+	err := e.withContent(ctx, r.Content, func(sig map[string]any) error {
+		sig[keyBytes] = r.Signature
+
+		return e.call(ctx, "VERIFY", map[string]any{"signature": sig, "signParams": params, "signerPubkey": key}, &res)
+	})
+	e.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+
+	return res.StatusSignature, nil
 }
