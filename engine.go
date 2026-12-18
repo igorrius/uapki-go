@@ -9,6 +9,8 @@ package uapki
 import (
 	"context"
 	_ "embed"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -105,6 +107,22 @@ func (e *Error) Error() string {
 // Call runs one UAPKI method with params (marshalled to JSON) and decodes
 // its "result" into result (if not nil). A UAPKI error comes back as *Error.
 func (e *Engine) Call(ctx context.Context, method string, params, result any) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	return e.call(ctx, method, params, result)
+}
+
+// Process passes a raw UAPKI JSON request and returns the raw JSON answer.
+func (e *Engine) Process(ctx context.Context, request []byte) ([]byte, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	return e.process1(ctx, request)
+}
+
+// call is Call with e.mu held.
+func (e *Engine) call(ctx context.Context, method string, params, result any) error {
 	req := map[string]any{"method": method}
 	if params != nil {
 		req["parameters"] = params
@@ -113,7 +131,7 @@ func (e *Engine) Call(ctx context.Context, method string, params, result any) er
 	if err != nil {
 		return fmt.Errorf("uapki: %s: %w", method, err)
 	}
-	out, err := e.Process(ctx, in)
+	out, err := e.process1(ctx, in)
 	if err != nil {
 		return err
 	}
@@ -138,10 +156,8 @@ func (e *Engine) Call(ctx context.Context, method string, params, result any) er
 	return nil
 }
 
-// Process passes a raw UAPKI JSON request and returns the raw JSON answer.
-func (e *Engine) Process(ctx context.Context, request []byte) ([]byte, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+// process1 is Process with e.mu held.
+func (e *Engine) process1(ctx context.Context, request []byte) ([]byte, error) {
 	p, err := e.put(ctx, request)
 	if err != nil {
 		return nil, err
@@ -162,6 +178,24 @@ func (e *Engine) Process(ctx context.Context, request []byte) ([]byte, error) {
 	}
 
 	return s, nil
+}
+
+// withContent copies b into module memory for the length of one call, as
+// UAPKI's {"ptr", "size"} content: a large document or revocation list is
+// then not passed as base64 inside the JSON request, which the module would
+// hold several times over (the request, its parsed string, the decoded
+// bytes) and so grow its memory, which never shrinks, by many times b's
+// size. e.mu must be held.
+func (e *Engine) withContent(ctx context.Context, b []byte, call func(ref map[string]any) error) error {
+	p, err := e.put(ctx, b)
+	if err != nil {
+		return err
+	}
+	defer e.free.Call(ctx, uint64(p)) //nolint:errcheck // nothing to do on failure
+	var addr [4]byte                  // wasm32: UAPKI reads a big-endian uintptr_t
+	binary.BigEndian.PutUint32(addr[:], p)
+
+	return call(map[string]any{"ptr": hex.EncodeToString(addr[:]), "size": len(b)})
 }
 
 // put copies b with a trailing NUL into module memory.

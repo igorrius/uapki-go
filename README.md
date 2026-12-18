@@ -23,6 +23,12 @@ for _, s := range r.Signatures {
 }
 ```
 
+A bare signature (an X.509 certificate's, a revocation list's, an OCSP
+response's) is checked with `e.VerifyRaw`. `Verify` and `VerifyRaw` place the
+content in the module's memory directly rather than as base64 in the JSON
+request, so a large document or revocation list grows the module's memory
+(which never shrinks while the engine runs) only by its own size.
+
 Every UAPKI method is reachable with `e.Call(ctx, "METHOD", params, &result)`
 or raw JSON with `e.Process`. See the UAPKI programmer's manual in
 `uapkiwasm/UAPKI/doc`.
