@@ -25,9 +25,35 @@ import (
 //go:embed uapki.wasm
 var wasmBinary []byte
 
-// compiled is shared by every Engine of the process: uapki.wasm is compiled
-// once, each New only instantiates it.
+// compiled is shared by every Engine of the process that has no
+// CompilationCacheDir. It holds uapki.wasm's machine code only while an
+// Engine uses it: closing the last one frees the code, and the next New
+// compiles again.
 var compiled = wazero.NewCompilationCache()
+
+// dirCaches are the on-disk compilation caches by directory.
+var (
+	dirCachesMu sync.Mutex
+	dirCaches   = map[string]wazero.CompilationCache{}
+)
+
+func compilationCache(dir string) (wazero.CompilationCache, error) {
+	if dir == "" {
+		return compiled, nil
+	}
+	dirCachesMu.Lock()
+	defer dirCachesMu.Unlock()
+	if c, ok := dirCaches[dir]; ok {
+		return c, nil
+	}
+	c, err := wazero.NewCompilationCacheWithDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("uapki: compilation cache: %w", err)
+	}
+	dirCaches[dir] = c
+
+	return c, nil
+}
 
 // Options configure an Engine.
 type Options struct {
@@ -41,6 +67,12 @@ type Options struct {
 	// Init adds raw fields to UAPKI's INIT parameters (see the UAPKI
 	// manual), for example "tsp" or "ocsp". Offline is set from Offline.
 	Init map[string]any
+	// CompilationCacheDir keeps uapki.wasm's compiled machine code in this
+	// directory ("": in memory, only while an Engine runs). Compiling takes
+	// about a second of CPU; with the directory an Engine started after the
+	// last one closed loads the code instead. wazero keys the files by its
+	// own version and the module, so a new build never loads old code.
+	CompilationCacheDir string
 }
 
 // Engine is one UAPKI instance on its own wazero runtime.
@@ -61,7 +93,11 @@ func New(ctx context.Context, opt Options) (*Engine, error) {
 	if e.http == nil {
 		e.http = NewHTTPClient(HTTPOptions{})
 	}
-	e.rt = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCompilationCache(compiled))
+	cache, err := compilationCache(opt.CompilationCacheDir)
+	if err != nil {
+		return nil, err
+	}
+	e.rt = wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCompilationCache(cache))
 	if err := e.start(ctx); err != nil {
 		_ = e.rt.Close(ctx)
 

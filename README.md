@@ -24,10 +24,18 @@ for _, s := range r.Signatures {
 ```
 
 A bare signature (an X.509 certificate's, a revocation list's, an OCSP
-response's) is checked with `e.VerifyRaw`. `Verify` and `VerifyRaw` place the
-content in the module's memory directly rather than as base64 in the JSON
-request, so a large document or revocation list grows the module's memory
-(which never shrinks while the engine runs) only by its own size.
+response's) is checked with `e.VerifyRaw`, and data is hashed with
+`e.Digest` (SHA-2, DSTU 7564 Kupyna and the rest). `Verify`, `VerifyRaw` and
+`Digest` place the content in the module's memory directly rather than as
+base64 in the JSON request, so a large document or revocation list grows the
+module's memory (which never shrinks while the engine runs) only by its own
+size. `VerifyRequest.SkipContent` keeps an attached signature's document out
+of the answer.
+
+Compiling `uapki.wasm` takes about a second of CPU. Engines of one process
+share the compiled code while one runs; `Options.CompilationCacheDir` keeps it
+on disk, so an engine started again after the last one closed (to give its
+memory back) loads it instead of compiling.
 
 Every UAPKI method is reachable with `e.Call(ctx, "METHOD", params, &result)`
 or raw JSON with `e.Process`. See the UAPKI programmer's manual in
