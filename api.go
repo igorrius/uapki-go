@@ -73,6 +73,10 @@ type VerifyRequest struct {
 	Content []byte
 	// Validation defaults to Struct.
 	Validation Validation
+	// SkipContent: the result leaves out the document an attached signature
+	// carries (VerifyResult.Content stays empty), which UAPKI would otherwise
+	// return base64-encoded in its answer.
+	SkipContent bool
 }
 
 // SignatureInfo is the result for one signer.
@@ -115,9 +119,10 @@ func (e *Engine) Verify(ctx context.Context, r VerifyRequest) (*VerifyResult, er
 		sig[keyBytes] = r.Signature
 
 		return e.call(ctx, "VERIFY", map[string]any{
-			"signature":  sig,
-			"options":    map[string]any{"validationType": string(v)},
-			"reportTime": true,
+			"signature":     sig,
+			"options":       map[string]any{"validationType": string(v)},
+			"reportTime":    true,
+			"returnContent": !r.SkipContent,
 		}, &raw)
 	}
 	e.mu.Lock()
@@ -232,4 +237,26 @@ func (e *Engine) VerifyRaw(ctx context.Context, r RawVerifyRequest) (string, err
 	}
 
 	return res.StatusSignature, nil
+}
+
+// Digest hashes data with hashAlgo (an OID: SHA-2, DSTU 7564 Kupyna, GOST
+// 34.311 and the others UAPKI knows). The data is placed in the module's
+// memory directly, not passed through the JSON request, so hashing a large
+// document grows the module's memory only by the document's size.
+func (e *Engine) Digest(ctx context.Context, hashAlgo string, data []byte) ([]byte, error) {
+	var res struct {
+		Bytes []byte `json:"bytes"`
+	}
+	e.mu.Lock()
+	err := e.withContent(ctx, data, func(ref map[string]any) error {
+		ref["hashAlgo"] = hashAlgo
+
+		return e.call(ctx, "DIGEST", ref, &res)
+	})
+	e.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	return res.Bytes, nil
 }
