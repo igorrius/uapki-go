@@ -93,5 +93,7 @@ var reserved = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("64:ff9b::/96"), // NAT64 can reach IPv4 private ranges
 	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001::/32"), // Teredo: the IPv4 address is inside
+	netip.MustParsePrefix("2002::/16"), // 6to4: so is this one, private ranges included
 	netip.MustParsePrefix("2001:db8::/32"),
 }
